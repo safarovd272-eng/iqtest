@@ -1,0 +1,387 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { ANSWERS, SERIES, calcIQ, getIQCategory, AGE_GROUPS } from './data';
+import { renderQuestion, renderOption, getNumOptions } from './matrices';
+import './App.css';
+
+const API = process.env.REACT_APP_API_URL || 'http://localhost:3001';
+
+// Telegram WebApp
+const tg = window.Telegram?.WebApp;
+
+function App() {
+  const [screen, setScreen] = useState('intro'); // intro | quiz | result | history
+  const [ageGroup, setAgeGroup] = useState('young');
+  const [currentQ, setCurrentQ] = useState(0);
+  const [answers, setAnswers] = useState(new Array(60).fill(null));
+  const [result, setResult] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [feedback, setFeedback] = useState(null); // { selected, correct }
+  const [startTime, setStartTime] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const tgUser = tg?.initDataUnsafe?.user;
+
+  useEffect(() => {
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      tg.setHeaderColor('#0a0a0f');
+      tg.setBackgroundColor('#0a0a0f');
+    }
+  }, []);
+
+  // Back button
+  useEffect(() => {
+    if (!tg) return;
+    if (screen === 'quiz' || screen === 'result' || screen === 'history') {
+      tg.BackButton.show();
+      tg.BackButton.onClick(() => {
+        if (screen === 'quiz') { if(window.confirm('Testdan chiqasizmi?')) setScreen('intro'); }
+        else setScreen('intro');
+      });
+    } else {
+      tg.BackButton.hide();
+    }
+    return () => tg.BackButton.offClick();
+  }, [screen]);
+
+  const startTest = () => {
+    setAnswers(new Array(60).fill(null));
+    setCurrentQ(0);
+    setFeedback(null);
+    setStartTime(Date.now());
+    setScreen('quiz');
+  };
+
+  const selectAnswer = (ans) => {
+    if (feedback) return;
+    const si = Math.floor(currentQ / 12);
+    const qi = currentQ % 12;
+    const correct = ANSWERS[SERIES[si]][qi];
+    const newAnswers = [...answers];
+    newAnswers[currentQ] = ans;
+    setAnswers(newAnswers);
+    setFeedback({ selected: ans, correct });
+    // Auto-advance
+    setTimeout(() => {
+      setFeedback(null);
+      if (currentQ < 59) setCurrentQ(currentQ + 1);
+      else finishTest(newAnswers);
+    }, 600);
+  };
+
+  const finishTest = async (finalAnswers) => {
+    const seriesScores = {};
+    let total = 0;
+    SERIES.forEach((s, si) => {
+      let sc = 0;
+      for (let qi = 0; qi < 12; qi++) {
+        if (finalAnswers[si * 12 + qi] === ANSWERS[s][qi]) sc++;
+      }
+      seriesScores[s] = sc;
+      total += sc;
+    });
+    const iq = calcIQ(total, ageGroup);
+    const duration = Math.round((Date.now() - startTime) / 1000);
+    const res = { total, iq, seriesScores, duration };
+    setResult(res);
+    setScreen('result');
+
+    // Save to backend
+    if (tgUser?.id) {
+      try {
+        await fetch(`${API}/api/results`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telegram_id: tgUser.id,
+            username: tgUser.username,
+            first_name: tgUser.first_name,
+            age_group: ageGroup,
+            total_score: total,
+            iq_score: iq,
+            series_scores: seriesScores,
+            duration_seconds: duration,
+          }),
+        });
+      } catch (e) { console.error(e); }
+    }
+  };
+
+  const loadHistory = async () => {
+    if (!tgUser?.id) return;
+    setLoading(true);
+    try {
+      const r = await fetch(`${API}/api/results/${tgUser.id}`);
+      const data = await r.json();
+      setHistory(data.results || []);
+    } catch (e) { setHistory([]); }
+    setLoading(false);
+    setScreen('history');
+  };
+
+  // Current question info
+  const si = Math.floor(currentQ / 12);
+  const qi = currentQ % 12;
+  const numOpts = getNumOptions(qi);
+  const { matrix, totalGrid, cellSize, padding } = renderQuestion(si, qi);
+  const optH = 64, optPad = 4;
+  const progress = ((currentQ) / 60) * 100;
+
+  return (
+    <div className="app">
+      {/* ─── INTRO ─── */}
+      {screen === 'intro' && (
+        <div className="screen intro fade-in">
+          <div className="intro-bg" />
+          <div className="logo-mark">
+            <span className="logo-j">J.</span>
+            <span className="logo-r">RAVEN</span>
+          </div>
+          <h1 className="hero-title">Progressiv<br/>Matritsalar</h1>
+          <p className="hero-sub">Mantiqiy tafakkur va intellektni<br/>o'lchaydigan ilmiy test</p>
+
+          <div className="stat-chips">
+            <div className="chip"><span className="chip-val">60</span><span className="chip-lbl">Savol</span></div>
+            <div className="chip"><span className="chip-val">5</span><span className="chip-lbl">Seriya</span></div>
+            <div className="chip"><span className="chip-val">IQ</span><span className="chip-lbl">Hisoblash</span></div>
+          </div>
+
+          {tgUser && (
+            <div className="user-badge">
+              <span className="user-avatar">{(tgUser.first_name||'U')[0].toUpperCase()}</span>
+              <span>{tgUser.first_name}</span>
+            </div>
+          )}
+
+          <div className="age-selector">
+            <label>Yoshingizni tanlang</label>
+            <select value={ageGroup} onChange={e => setAgeGroup(e.target.value)}>
+              {AGE_GROUPS.map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
+            </select>
+          </div>
+
+          <button className="btn-primary" onClick={startTest}>
+            <span>Boshlash</span>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3 8h10M9 4l4 4-4 4" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          </button>
+
+          {tgUser && (
+            <button className="btn-ghost" onClick={loadHistory}>
+              Natijalarim tarixi
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* ─── QUIZ ─── */}
+      {screen === 'quiz' && (
+        <div className="screen quiz">
+          {/* Header */}
+          <div className="quiz-header">
+            <div className="series-tag">Seriya {SERIES[si]}</div>
+            <div className="q-num">{currentQ + 1} <span>/ 60</span></div>
+          </div>
+
+          {/* Progress */}
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${progress}%` }} />
+          </div>
+
+          {/* Matrix */}
+          <div className="matrix-wrap">
+            <svg
+              viewBox={`0 0 ${totalGrid} ${totalGrid}`}
+              width="100%"
+              className="matrix-svg"
+            >
+              {/* Grid background */}
+              <rect width={totalGrid} height={totalGrid} fill="#0a0a0f" rx="8"/>
+              {/* Grid lines decorative */}
+              <line x1={padding + cellSize + padding/2} y1={0} x2={padding + cellSize + padding/2} y2={totalGrid} stroke="#1e1e3a" strokeWidth="1"/>
+              <line x1={padding + cellSize*2 + padding*2 + padding/2} y1={0} x2={padding + cellSize*2 + padding*2 + padding/2} y2={totalGrid} stroke="#1e1e3a" strokeWidth="1"/>
+              <line x1={0} y1={padding + cellSize + padding/2} x2={totalGrid} y2={padding + cellSize + padding/2} stroke="#1e1e3a" strokeWidth="1"/>
+              <line x1={0} y1={padding + cellSize*2 + padding*2 + padding/2} x2={totalGrid} y2={padding + cellSize*2 + padding*2 + padding/2} stroke="#1e1e3a" strokeWidth="1"/>
+              {/* Cells */}
+              <g dangerouslySetInnerHTML={{ __html: matrix }} />
+            </svg>
+          </div>
+
+          {/* Options */}
+          <div className="options-label">To'g'ri variantni tanlang</div>
+          <div className={`options-grid cols-${numOpts <= 6 ? 3 : 4}`}>
+            {Array.from({ length: numOpts }, (_, i) => {
+              const optNum = i + 1;
+              const optContent = renderOption(si, qi, optNum, numOpts);
+              let cls = 'option-btn';
+              if (feedback) {
+                if (optNum === feedback.correct) cls += ' correct';
+                else if (optNum === feedback.selected && optNum !== feedback.correct) cls += ' wrong';
+              } else if (answers[currentQ] === optNum) {
+                cls += ' selected';
+              }
+              return (
+                <button key={optNum} className={cls} onClick={() => selectAnswer(optNum)}>
+                  <svg viewBox="0 0 80 64" width="100%" className="opt-svg">
+                    <rect width="80" height="64" fill="#0a0a0f" rx="4"/>
+                    <g dangerouslySetInnerHTML={{ __html: optContent }} />
+                  </svg>
+                  <span className="opt-num">{optNum}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Navigation */}
+          <div className="nav-row">
+            <button className="btn-ghost small" onClick={() => currentQ > 0 && setCurrentQ(currentQ - 1)} disabled={currentQ === 0}>
+              ← Oldingi
+            </button>
+            <button className="btn-ghost small" onClick={() => {
+              if (currentQ < 59) { setFeedback(null); setCurrentQ(currentQ + 1); }
+              else finishTest(answers);
+            }}>
+              {currentQ === 59 ? 'Yakunla →' : 'Keyingi →'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ─── RESULT ─── */}
+      {screen === 'result' && result && (
+        <div className="screen result fade-in">
+          <div className="result-bg" />
+
+          {/* IQ Ring */}
+          <IQRing iq={result.iq} />
+
+          <div className="iq-category" style={{ color: getIQCategory(result.iq).color }}>
+            {getIQCategory(result.iq).emoji} {getIQCategory(result.iq).label}
+          </div>
+
+          <div className="result-stats">
+            <div className="rstat">
+              <span className="rstat-val">{result.total}/60</span>
+              <span className="rstat-lbl">To'g'ri</span>
+            </div>
+            <div className="rstat">
+              <span className="rstat-val">{Math.round(result.total / 60 * 100)}%</span>
+              <span className="rstat-lbl">Foiz</span>
+            </div>
+            <div className="rstat">
+              <span className="rstat-val">{Math.floor(result.duration / 60)}:{String(result.duration % 60).padStart(2,'0')}</span>
+              <span className="rstat-lbl">Vaqt</span>
+            </div>
+          </div>
+
+          {/* Series breakdown */}
+          <div className="series-breakdown">
+            <div className="sb-title">Seriyalar natijalari</div>
+            {SERIES.map(s => (
+              <div key={s} className="sb-row">
+                <span className="sb-letter">{s}</span>
+                <div className="sb-bar">
+                  <div className="sb-fill" style={{ width: `${result.seriesScores[s] / 12 * 100}%` }} />
+                </div>
+                <span className="sb-score">{result.seriesScores[s]}/12</span>
+              </div>
+            ))}
+          </div>
+
+          <div className="result-actions">
+            <button className="btn-primary" onClick={() => setScreen('intro')}>
+              Qayta urinish
+            </button>
+            {tg && (
+              <button className="btn-ghost" onClick={() => {
+                tg.shareMessage?.(
+                  `Raven IQ Testida ${result.iq} ball oldim! ${getIQCategory(result.iq).emoji}`
+                );
+              }}>
+                Ulashish
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ─── HISTORY ─── */}
+      {screen === 'history' && (
+        <div className="screen history fade-in">
+          <h2 className="history-title">Natijalar tarixi</h2>
+          {loading ? (
+            <div className="loading-dots"><span/><span/><span/></div>
+          ) : history.length === 0 ? (
+            <div className="empty-state">Hali natija yo'q</div>
+          ) : (
+            <div className="history-list">
+              {history.map((h, i) => {
+                const cat = getIQCategory(h.iq_score);
+                return (
+                  <div key={h.id} className="history-card">
+                    <div className="hc-left">
+                      <span className="hc-iq" style={{ color: cat.color }}>{h.iq_score}</span>
+                      <span className="hc-label">IQ</span>
+                    </div>
+                    <div className="hc-mid">
+                      <div className="hc-cat">{cat.emoji} {cat.label}</div>
+                      <div className="hc-detail">{h.total_score}/60 · {h.age_group}</div>
+                    </div>
+                    <div className="hc-date">{new Date(h.created_at).toLocaleDateString('uz-UZ')}</div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Animated IQ ring component
+function IQRing({ iq }) {
+  const [displayed, setDisplayed] = useState(55);
+  const circumference = 2 * Math.PI * 70;
+  const pct = Math.max(0, Math.min(1, (iq - 55) / 100));
+  const offset = circumference * (1 - pct);
+
+  useEffect(() => {
+    let start = 55, end = iq, dur = 1200, startTime = null;
+    const animate = (ts) => {
+      if (!startTime) startTime = ts;
+      const p = Math.min((ts - startTime) / dur, 1);
+      const ease = 1 - Math.pow(1 - p, 3);
+      setDisplayed(Math.round(start + (end - start) * ease));
+      if (p < 1) requestAnimationFrame(animate);
+    };
+    requestAnimationFrame(animate);
+  }, [iq]);
+
+  return (
+    <div className="iq-ring-wrap">
+      <svg viewBox="0 0 160 160" width="160" height="160">
+        <defs>
+          <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#6d48e5"/>
+            <stop offset="100%" stopColor="#a78bfa"/>
+          </linearGradient>
+        </defs>
+        <circle cx="80" cy="80" r="70" fill="none" stroke="#1a1a2e" strokeWidth="12"/>
+        <circle cx="80" cy="80" r="70" fill="none" stroke="url(#ringGrad)" strokeWidth="12"
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={offset}
+                transform="rotate(-90 80 80)"
+                style={{ transition: 'stroke-dashoffset 1.3s cubic-bezier(0.34,1.56,0.64,1)' }}
+        />
+      </svg>
+      <div className="iq-center">
+        <span className="iq-val">{displayed}</span>
+        <span className="iq-unit">IQ</span>
+      </div>
+    </div>
+  );
+}
+
+export default App;
